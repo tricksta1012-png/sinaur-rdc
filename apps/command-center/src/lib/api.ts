@@ -17,12 +17,5 @@ export const apiClient = axios.create({
 
 apiClient.interceptors.response.use(
   r => r,
-  async err => {
-    const url: string = err.config?.url ?? '';
-    const isAuthEndpoint = url.includes('/auth/');
-    if (err.response?.status === 401 && !isAuthEndpoint) {
-      window.location.href = '/login';
-    }
-    return Promise.reject(err);
-  },
+  async err => Promise.reject(err),
 );
