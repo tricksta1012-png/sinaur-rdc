@@ -214,6 +214,8 @@ export async function createApp(): Promise<FastifyInstance> {
   fastify.addHook('onReady', async () => {
     startKeepalive();
     startStatutSituationScheduler();
+    // Warm up Neon compute immediately so the first user request doesn't hit the cold-start penalty.
+    checkDatabaseConnection().catch(() => {});
   });
 
   fastify.get('/health', async () => {

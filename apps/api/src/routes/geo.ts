@@ -118,7 +118,17 @@ export async function geoRoutes(fastify: FastifyInstance): Promise<void> {
 
     const postgis = await geoMode();
 
+    // CTE pre-aggregates incident counts in a single pass (avoids N+1 correlated subqueries).
+    // Counts active events (status='active') instead of a 30-day window, since historical
+    // data may predate the window and statut_situation already reflects crisis state.
     const rows = await sql`
+      WITH incident_counts AS (
+        SELECT LEFT(location_pcode, 4) AS pcode4, COUNT(*)::int AS cnt
+        FROM disaster_events
+        WHERE status = 'active'
+          AND location_pcode IS NOT NULL
+        GROUP BY LEFT(location_pcode, 4)
+      )
       SELECT
         ad.pcode,
         ad.name_fr,
@@ -132,13 +142,9 @@ export async function geoRoutes(fastify: FastifyInstance): Promise<void> {
         ad.geometry_type,
         ${postgis ? sql`ST_AsGeoJSON(ad.geometry)::json AS geometry,` : sql`ad.geometry,`}
         ${postgis ? sql`ST_AsGeoJSON(ad.centroid)::json AS centroid,` : sql`ad.centroid,`}
-        COALESCE((
-          SELECT COUNT(*)::int
-          FROM disaster_events de
-          WHERE de.location_pcode LIKE ad.pcode || '%'
-            AND de.created_at >= NOW() - INTERVAL '30 days'
-        ), 0) AS nb_incidents
+        COALESCE(ic.cnt, 0) AS nb_incidents
       FROM admin_divisions ad
+      LEFT JOIN incident_counts ic ON ic.pcode4 = ad.pcode
       WHERE ad.is_active = TRUE
         AND ad.level = ${query.level}
         ${query.parentPcode ? sql`AND ad.parent_pcode = ${query.parentPcode}` : sql``}
@@ -190,8 +196,10 @@ export async function geoRoutes(fastify: FastifyInstance): Promise<void> {
       _meta: { total: rows.length, withGeometry: features.length },
     };
 
+    // Cache 2 minutes in browser/nginx — statut changes are infrequent and the
+    // frontend already refetches every 60 s, so stale data window is acceptable.
     return reply
-      .header('Cache-Control', 'private, no-store')
+      .header('Cache-Control', 'private, max-age=120, stale-while-revalidate=60')
       .send(featureCollection);
   });
 
