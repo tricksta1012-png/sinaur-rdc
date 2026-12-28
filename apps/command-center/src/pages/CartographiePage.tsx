@@ -299,6 +299,7 @@ export function CartographiePage() {
   const [showEpidemie, setShowEpidemie]   = useState(true);
   const [showMilitaire, setShowMilitaire] = useState(true);
   const [showClimat, setShowClimat]       = useState(true);
+  const [showFlood, setShowFlood]         = useState(true);
   const [fenetre, setFenetre]             = useState<'24h' | '7j' | '30j'>('7j');
 
   // Pulsation alarme CRITIQUE (indépendant du mode surveillance)
@@ -514,6 +515,17 @@ export function CartographiePage() {
     refetchInterval: 3 * 60_000,
   });
 
+  // Inondations — disaster_events hazard_type=flood, actives
+  const { data: floodEventsRaw } = useQuery({
+    queryKey: ['flood-events'],
+    queryFn: () => apiClient
+      .get<{ success: boolean; data: any[] }>('/events?hazardType=flood&limit=100&status=active')
+      .then(r => r.data.data ?? []),
+    enabled: showFlood,
+    staleTime: 60_000,
+    refetchInterval: 2 * 60_000,
+  });
+
   // Tous les quartiers (niveau 4) — chargés une fois quand le zoom s'approche
   const { data: quartiersGlobalRaw } = useQuery({
     queryKey: ['quartiers-global'],
@@ -707,9 +719,35 @@ export function CartographiePage() {
     return { type: 'FeatureCollection', features };
   }, [showEpidemie, epidemieZonesRaw, provinceCentroids]);
 
+  // Inondations — points exacts avec coordonnées réelles (lon/lat)
+  const floodGeoJson = useMemo<GeoJSON.FeatureCollection>(() => {
+    if (!showFlood || !floodEventsRaw?.length) return { type: 'FeatureCollection', features: [] };
+    const features: GeoJSON.Feature[] = [];
+    for (const ev of floodEventsRaw as any[]) {
+      const lon = ev.locationPoint?.coordinates?.[0] ?? ev.lng ?? ev.longitude;
+      const lat = ev.locationPoint?.coordinates?.[1] ?? ev.lat ?? ev.latitude;
+      if (!lon || !lat) continue;
+      const isExtreme = ev.severity === 'Extreme' || ev.severity === 'Severe';
+      features.push({
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: [lon, lat] },
+        properties: {
+          id: ev.id,
+          title: ev.title ?? 'Inondation',
+          severity: ev.severity ?? 'Unknown',
+          affected: ev.estimatedAffected ?? 0,
+          pcode: ev.locationPcode ?? '',
+          isExtreme,
+        },
+      });
+    }
+    return { type: 'FeatureCollection', features };
+  }, [showFlood, floodEventsRaw]);
+
   const opsConflitsCount  = conflitsGeoJson.features.length;
   const opsMilitaireCount = militaireGeoJson.features.length;
   const opsEpidemieCount  = epidemieGeoJson.features.length;
+  const opsFloodCount     = floodGeoJson.features.length;
 
   // Climat — catastrophes naturelles et prévisions météo à risque (Open-Meteo VEILLE)
   const climatGeoJson = useMemo<GeoJSON.FeatureCollection>(() => {
@@ -1294,6 +1332,19 @@ export function CartographiePage() {
             Climat {opsClimatCount > 0 && showClimat && <span className="text-[8px] opacity-70">({opsClimatCount})</span>}
           </button>
 
+          <button
+            onClick={() => setShowFlood(v => !v)}
+            title="Inondations actives (disaster_events · 2 min)"
+            className={`text-[10px] font-mono px-2.5 py-1 rounded-lg border transition-colors flex items-center gap-1 ${
+              showFlood
+                ? 'bg-sky-900/60 text-sky-300 border-sky-700'
+                : 'text-cc-500 hover:text-gray-300 bg-cc-800 border-cc-700'
+            }`}
+          >
+            {showFlood && <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse shrink-0" />}
+            🌊 Inond. {opsFloodCount > 0 && showFlood && <span className="text-[8px] opacity-70">({opsFloodCount})</span>}
+          </button>
+
           {user?.role === 'system_admin' && (
             <button
               onClick={() => refreshStatutsMutation.mutate()}
@@ -1564,6 +1615,42 @@ export function CartographiePage() {
                   'text-font': ['Open Sans Bold', 'Arial Unicode MS Bold'],
                   'text-anchor': 'center',
                 }} paint={{ 'text-color': '#0c4a6e', 'text-halo-color': '#e0f2fe', 'text-halo-width': 0.5 }} />
+              </Source>
+
+              {/* Inondations — cercles bleus avec halo + labels */}
+              <Source id="ops-flood" type="geojson" data={floodGeoJson}>
+                <Layer id="ops-flood-halo" type="circle" paint={{
+                  'circle-radius': ['case', ['get', 'isExtreme'], 36, 22] as any,
+                  'circle-color': '#0ea5e9',
+                  'circle-opacity': alarmPulse ? 0.22 : 0.10,
+                  'circle-stroke-width': ['case', ['get', 'isExtreme'], 2, 0] as any,
+                  'circle-stroke-color': '#38bdf8',
+                  'circle-stroke-opacity': 0.7,
+                }} />
+                <Layer id="ops-flood-circle" type="circle" paint={{
+                  'circle-radius': ['case', ['get', 'isExtreme'], 14, 9] as any,
+                  'circle-color': ['case',
+                    ['==', ['get', 'severity'], 'Extreme'], '#0369a1',
+                    ['==', ['get', 'severity'], 'Severe'],  '#0284c7',
+                    '#0ea5e9'] as any,
+                  'circle-opacity': 0.92,
+                  'circle-stroke-color': '#e0f2fe',
+                  'circle-stroke-width': 2,
+                }} />
+                <Layer id="ops-flood-label" type="symbol" layout={{
+                  'text-field': ['concat', '🌊 ', ['get', 'title']] as any,
+                  'text-size': 11,
+                  'text-font': ['Open Sans Bold', 'Arial Unicode MS Bold'],
+                  'text-offset': [0, 1.6],
+                  'text-anchor': 'top',
+                  'text-max-width': 12,
+                  'text-allow-overlap': false,
+                  'text-optional': true,
+                }} paint={{
+                  'text-color': '#7dd3fc',
+                  'text-halo-color': '#0c1a2e',
+                  'text-halo-width': 1.5,
+                }} />
               </Source>
 
               {/* Source toujours monté pour éviter unmount/remount lors de la navigation entre niveaux */}
