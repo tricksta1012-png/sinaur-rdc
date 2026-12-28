@@ -43,6 +43,20 @@ const SEVERITY_COLOR: Record<string, string> = {
   Unknown:  '#6b7280',
 };
 
+// Couleurs spécifiques par type de risque — priorité sur la sévérité
+const HAZARD_COLOR: Record<string, string> = {
+  flood:              '#0ea5e9', // bleu ciel
+  landslide:          '#a16207',
+  volcanic_eruption:  '#f97316',
+  health_epidemic:    '#a855f7',
+  mass_displacement:  '#f59e0b',
+  drought:            '#d97706',
+  fire:               '#ef4444',
+  conflict:           '#dc2626',
+  earthquake:         '#6366f1',
+  humanitarian_crisis:'#ec4899',
+};
+
 const SEVERITY_FR: Record<string, string> = {
   Extreme: 'Extrême', Severe: 'Sévère', Moderate: 'Modérée',
   Minor: 'Mineure', Unknown: 'Inconnue',
@@ -506,14 +520,23 @@ export function OpsRoomPage() {
     if (!mapGeoJSON) return null;
     return {
       ...mapGeoJSON,
-      features: (mapGeoJSON.features ?? []).map((f: any) => ({
-        ...f,
-        properties: {
-          ...f.properties,
-          color: SEVERITY_COLOR[f.properties.severity] ?? '#6b7280',
-          isLive: wsLiveIds.has(f.properties.id),
-        },
-      })),
+      features: (mapGeoJSON.features ?? []).map((f: any) => {
+        const hazard = f.properties.hazardType as string;
+        const severity = f.properties.severity as string;
+        const color = HAZARD_COLOR[hazard] ?? SEVERITY_COLOR[severity] ?? '#6b7280';
+        const isFlood = hazard === 'flood';
+        const isExtreme = severity === 'Extreme' || severity === 'Severe';
+        return {
+          ...f,
+          properties: {
+            ...f.properties,
+            color,
+            isLive: wsLiveIds.has(f.properties.id),
+            isFlood,
+            isExtremeFlood: isFlood && isExtreme,
+          },
+        };
+      }),
     };
   }, [mapGeoJSON, wsLiveIds]);
 
@@ -786,19 +809,62 @@ export function OpsRoomPage() {
               <Layer id="cluster-count" type="symbol" filter={['has', 'point_count']}
                 layout={{ 'text-field': '{point_count_abbreviated}', 'text-font': ['Open Sans Bold', 'Arial Unicode MS Bold'], 'text-size': 12 }}
                 paint={{ 'text-color': '#ffffff' }} />
+
+              {/* Halo externe inondations Extreme/Severe — cercle large bleu */}
+              <Layer id="flood-extreme-halo" type="circle"
+                filter={['all', ['!', ['has', 'point_count']], ['==', ['get', 'isExtremeFlood'], true]]}
+                paint={{
+                  'circle-radius': 32,
+                  'circle-color': '#0ea5e9',
+                  'circle-opacity': 0.18,
+                  'circle-stroke-width': 2,
+                  'circle-stroke-color': '#0ea5e9',
+                  'circle-stroke-opacity': 0.6,
+                }} />
+
+              {/* Halo normal tous événements */}
               <Layer id="event-halo" type="circle" filter={['!', ['has', 'point_count']]}
                 paint={{
                   'circle-radius': ['case', ['get', 'isLive'], 28, 16],
                   'circle-color': ['get', 'color'],
                   'circle-opacity': ['case', ['get', 'isLive'], 0.25, 0.12],
                 }} />
+
+              {/* Cercle principal — inondations plus grandes */}
               <Layer id="event-unclustered" type="circle" filter={['!', ['has', 'point_count']]}
                 paint={{
-                  'circle-radius': ['case', ['get', 'isLive'], 11, 8],
+                  'circle-radius': ['case',
+                    ['==', ['get', 'isExtremeFlood'], true], 14,
+                    ['get', 'isLive'], 11,
+                    8,
+                  ],
                   'circle-color': ['get', 'color'],
-                  'circle-opacity': 0.9,
+                  'circle-opacity': 0.92,
                   'circle-stroke-color': '#ffffff',
-                  'circle-stroke-width': ['case', ['get', 'isLive'], 2.5, 1.5],
+                  'circle-stroke-width': ['case',
+                    ['==', ['get', 'isExtremeFlood'], true], 2.5,
+                    ['get', 'isLive'], 2.5,
+                    1.5,
+                  ],
+                }} />
+
+              {/* Label inondations — affectés + nom */}
+              <Layer id="flood-labels" type="symbol"
+                filter={['all', ['!', ['has', 'point_count']], ['==', ['get', 'isFlood'], true]]}
+                layout={{
+                  'text-field': ['concat', '🌊 ', ['get', 'title']],
+                  'text-font': ['Open Sans Bold', 'Arial Unicode MS Bold'],
+                  'text-size': 11,
+                  'text-offset': [0, 1.6],
+                  'text-anchor': 'top',
+                  'text-max-width': 10,
+                  'text-allow-overlap': false,
+                  'text-optional': true,
+                }}
+                paint={{
+                  'text-color': '#7dd3fc',
+                  'text-halo-color': '#0c1a2e',
+                  'text-halo-width': 1.5,
                 }} />
             </Source>
           )}
